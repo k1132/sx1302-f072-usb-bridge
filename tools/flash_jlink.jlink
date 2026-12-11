@@ -1,0 +1,14 @@
+// J-Link 命令行烧写脚本
+// 用法（在仓库根目录执行）：
+//   "C:\Program Files\SEGGER\JLink\JLink.exe" -CommanderScript tools\flash_jlink.jlink
+// 若从别处执行，把下面的路径改成你的实际产物位置。
+device STM32F072CB
+si SWD
+speed 4000
+connect
+r
+h
+loadfile firmware\Project\Objects\Test.hex
+r
+g
+qc

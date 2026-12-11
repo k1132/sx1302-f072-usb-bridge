@@ -1,0 +1,35 @@
+# Keil MDK 编译产物
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.map
+*.lst
+*.lnp
+*.dep
+*.htm
+*.build_log.htm
+*.iex
+*.sct
+*.__i
+*.rg
+
+Objects/
+Listings/
+DebugConfig/
+
+# Keil 个人配置（窗口布局、调试器设置，含本机路径）
+*.uvguix.*
+*.uvoptx
+*.bak
+
+# J-Link 日志与设置
+JLinkLog.txt
+JLinkSettings.ini
+
+# 编辑器 / 系统
+.vscode/
+.DS_Store
+Thumbs.db
