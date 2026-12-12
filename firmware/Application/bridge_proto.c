@@ -304,6 +304,6 @@ void bridge_proto_poll( void )
     decode_frame( rx_cmd, rx_msg_id, rx_msg_buffer, rx_size );
     cmd_busy    = 0u;
 
-    /* One blink per executed command: a busy link looks almost solid. */
-    bridge_led_activity( );
+    /* No LED bookkeeping here on purpose: bus traffic is constant, so what the
+     * LED reports is decided in bridge_spi.c where the frame bursts are visible. */
 }

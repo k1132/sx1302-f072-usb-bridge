@@ -18,6 +18,7 @@
 
 #include "bridge_spi.h"
 #include "bridge_config.h"
+#include "bridge_gpio.h"
 
 #define SX1302_READ_ACCESS   0x00u
 #define SX1302_WRITE_ACCESS  0x80u
@@ -222,6 +223,66 @@ void bridge_spi_init( void )
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Radio activity detection (status LED)                                      */
+/*                                                                            */
+/* The bridge is a byte pipe, but libloragw touches two memory windows only    */
+/* when a frame actually moves, and everything else in steady state is a       */
+/* handful of byte-wide register accesses:                                    */
+/*                                                                            */
+/*   uplink   : rx_buffer_fetch() polls the 2-byte FIFO length first and only  */
+/*              does lgw_mem_rb(0x4000, buf, buffer_size) when it is non-zero. */
+/*              Smallest complete packet is 9 head + 14 tail = 23 bytes, so    */
+/*              the read is always a big burst on address 0x4000.             */
+/*   downlink : lgw_mem_wb(0x5300 for chain A / 0x5500 for chain B,           */
+/*              payload, size) - a burst write whose length is the frame       */
+/*              length.                                                       */
+/*                                                                            */
+/* Both are address+size patterns, so no protocol change and no host support   */
+/* is needed. Thresholds leave margin against the 1-3 byte register traffic.   */
+/* -------------------------------------------------------------------------- */
+
+#define RX_BUFFER_MEM_BASE      0x4000u
+#define TX_BUFFER_MEM_CHAIN_A   0x5300u
+#define TX_BUFFER_MEM_CHAIN_B   0x5500u
+#define LED_RX_MIN_BYTES        20u   /* 9 + 14 metadata, payload excluded */
+#define LED_TX_MIN_BYTES        8u    /* smallest downlink worth reporting */
+
+/* req points at the SPI bytes: [target][access|addr_hi][addr_lo][data...] */
+static void note_radio_activity( const uint8_t *req, uint16_t size )
+{
+    uint16_t addr;
+    uint16_t data_len;
+
+    if( ( req[0] != SPI_IDX_SX1302 ) || ( size < 4u ) )
+    {
+        return;
+    }
+
+    addr = ( uint16_t )( ( ( req[1] & 0x7Fu ) << 8 ) | req[2] );
+
+    if( ( req[1] & SX1302_WRITE_ACCESS ) == 0u )
+    {
+        /* Read: three header bytes plus one dummy clocked back. */
+        data_len = ( uint16_t )( size - 4u );
+
+        if( ( addr == RX_BUFFER_MEM_BASE ) && ( data_len >= LED_RX_MIN_BYTES ) )
+        {
+            bridge_led_on_rx( );
+        }
+    }
+    else
+    {
+        data_len = ( uint16_t )( size - 3u );
+
+        if( ( ( addr == TX_BUFFER_MEM_CHAIN_A ) || ( addr == TX_BUFFER_MEM_CHAIN_B ) )
+            && ( data_len >= LED_TX_MIN_BYTES ) )
+        {
+            bridge_led_on_tx( );
+        }
+    }
+}
+
 uint16_t bridge_spi_multiple( const uint8_t *in, uint8_t *out, uint16_t len )
 {
     const uint8_t *in_ptr  = in;
@@ -291,6 +352,11 @@ uint16_t bridge_spi_multiple( const uint8_t *in, uint8_t *out, uint16_t len )
                  * land directly at [status][len_hi][len_lo] + 3, which is where
                  * the host expects the data. */
                 status = spi_transfer( target, in_ptr, out_ptr + 3, size );
+
+                if( ( status == SPI_STATUS_OK ) && ( size >= 4u ) )
+                {
+                    note_radio_activity( in_ptr, size );
+                }
             }
 
             if( status != SPI_STATUS_OK )

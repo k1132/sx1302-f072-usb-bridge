@@ -25,8 +25,12 @@ void bridge_led_init( void );
 /* Call from the main loop; drives the blink pattern. */
 void bridge_led_poll( void );
 
-/* Call once per executed command; extends the on-time so a busy link looks
- * almost solid. */
-void bridge_led_activity( void );
+/* Radio activity, detected at the SPI layer (see bridge_spi.c):
+ *   bridge_led_on_rx() - an uplink frame was read out of the SX1302 RX buffer
+ *   bridge_led_on_tx() - a downlink payload was written into the TX buffer
+ * Both only record a timestamp; the pattern is chosen at the start of each
+ * LED cycle, so a steady stream of events cannot pin the LED on. */
+void bridge_led_on_rx( void );
+void bridge_led_on_tx( void );
 
 #endif /* BRIDGE_GPIO_H */

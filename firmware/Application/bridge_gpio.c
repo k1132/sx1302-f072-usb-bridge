@@ -111,16 +111,18 @@ bool bridge_gpio_write( uint8_t port, uint8_t pin, uint8_t state )
 /* -------------------------------------------------------------------------- */
 /* Status LED on PC13                                                          */
 /*                                                                            */
-/* Diagnostics only: it answers two questions without a console or a scope -   */
-/* is the firmware running, and has the host configured the CDC interface.     */
+/* Diagnostics only, no console and no scope needed:                           */
 /*                                                                            */
-/*   USB not configured : 100 ms on / 100 ms off  -> obvious 5 Hz blink        */
-/*   USB configured, idle  : 60 ms on / 940 ms off -> one short tick per second */
-/*   USB configured, busy  : 60/140/60/740 ms     -> two ticks per second       */
+/*   USB not configured : 100/100 ms            -> 5 Hz blink (fault)          */
+/*   configured, silent : 60/940 ms             -> one tick per second         */
+/*   uplink received    : 60/140/60/740 ms      -> two ticks                   */
+/*   downlink sent      : 60/140/60/140/60/640  -> three ticks                 */
 /*                                                                            */
-/* Traffic is shown as a DOUBLE tick, not as a held-on LED. libloragw over USB  */
-/* polls the MCU almost continuously, so holding the LED on for every command   */
-/* just leaves it permanently lit (measured: GPIOC ODR stuck at 0 for seconds). */
+/* Note there is deliberately NO "SPI traffic" state: libloragw over USB polls  */
+/* the bridge almost continuously, so bus traffic is always present and says    */
+/* nothing. What matters on the air side is the two burst windows the host      */
+/* touches only when a frame moves (see bridge_spi.c). Holding the LED on for   */
+/* every command just leaves it permanently lit - measured, GPIOC ODR stayed 0. */
 /* -------------------------------------------------------------------------- */
 
 #define LED_Pin                   GPIO_PIN_13
@@ -138,17 +140,20 @@ bool bridge_gpio_write( uint8_t port, uint8_t pin, uint8_t state )
 #define LED_OFF                   GPIO_PIN_RESET
 #endif
 
-/* A command within this window counts as traffic for the next cycle. */
-#define LED_TRAFFIC_WINDOW_MS     2000u
+/* An event within this window colours the next cycle. Long enough to be seen,
+ * short enough that a single uplink does not keep the LED busy for a minute. */
+#define LED_EVENT_WINDOW_MS       3000u
 
 static const uint16_t led_pat_uncfg[2] = { 100u, 100u };
 static const uint16_t led_pat_idle[2]  = { 60u, 940u };
-static const uint16_t led_pat_busy[4]  = { 60u, 140u, 60u, 740u };
+static const uint16_t led_pat_rx[4]    = { 60u, 140u, 60u, 740u };
+static const uint16_t led_pat_tx[6]    = { 60u, 140u, 60u, 140u, 60u, 640u };
 
 static uint8_t         led_step;
 static uint8_t         led_started;
 static uint32_t        led_next_tick;
-static uint32_t        led_last_cmd_tick;
+static uint32_t        led_last_rx_tick;
+static uint32_t        led_last_tx_tick;
 static const uint16_t *led_pat;
 static uint8_t         led_pat_len;
 
@@ -159,26 +164,36 @@ static uint8_t led_usb_configured( void )
 
 void bridge_led_init( void )
 {
+    uint32_t now = HAL_GetTick( );
+
     out_init( LED_Port, LED_Pin, LED_OFF );
 
-    led_step          = 0u;
-    led_started       = 1u;
-    led_next_tick     = HAL_GetTick( );
-    led_last_cmd_tick = 0u;
-    led_pat           = led_pat_idle;
-    led_pat_len       = 2u;
+    led_step      = 0u;
+    led_started   = 1u;
+    led_next_tick = now;
+    led_pat       = led_pat_idle;
+    led_pat_len   = 2u;
+
+    /* Age the timestamps artificially so boot does not look like activity. */
+    led_last_rx_tick = now - LED_EVENT_WINDOW_MS - 1u;
+    led_last_tx_tick = now - LED_EVENT_WINDOW_MS - 1u;
 }
 
-void bridge_led_activity( void )
+void bridge_led_on_rx( void )
 {
-    /* Only records the timestamp; the pattern is refreshed at cycle start so a
-     * continuous command stream cannot pin the LED on. */
-    led_last_cmd_tick = HAL_GetTick( );
+    led_last_rx_tick = HAL_GetTick( );
+}
+
+void bridge_led_on_tx( void )
+{
+    led_last_tx_tick = HAL_GetTick( );
 }
 
 void bridge_led_poll( void )
 {
     uint32_t now;
+    uint32_t rx_age;
+    uint32_t tx_age;
 
     if( led_started == 0u )
     {
@@ -195,15 +210,26 @@ void bridge_led_poll( void )
             led_pat     = led_pat_uncfg;
             led_pat_len = 2u;
         }
-        else if( ( now - led_last_cmd_tick ) < LED_TRAFFIC_WINDOW_MS )
-        {
-            led_pat     = led_pat_busy;
-            led_pat_len = 4u;
-        }
         else
         {
-            led_pat     = led_pat_idle;
-            led_pat_len = 2u;
+            rx_age = now - led_last_rx_tick;
+            tx_age = now - led_last_tx_tick;
+
+            if( ( tx_age < LED_EVENT_WINDOW_MS ) && ( tx_age <= rx_age ) )
+            {
+                led_pat     = led_pat_tx;
+                led_pat_len = 6u;
+            }
+            else if( rx_age < LED_EVENT_WINDOW_MS )
+            {
+                led_pat     = led_pat_rx;
+                led_pat_len = 4u;
+            }
+            else
+            {
+                led_pat     = led_pat_idle;
+                led_pat_len = 2u;
+            }
         }
     }
 
