@@ -36,11 +36,12 @@ F072 蓝色核心板十几块钱，16 KB SRAM 刚好够——前提是把官方�
 | --- | --- |
 | 协议兼容 | 帧格式、命令编号、ACK 结构与官方 100% 一致 |
 | 无 RTOS | 中断只入队，命令在主循环执行（SPI 慢，不能进 ISR） |
-| 内存 | 2×4200 缓冲，实测 `Code=14854 RO-data=242 RW-data=352 ZI-data=12928` |
+| 内存 | 2×4200 缓冲，实测 `Code=15282 RO-data=270 RW-data=352 ZI-data=12952` |
 | SPI | 6 MHz（48 MHz / 8），逐字节轮询，可改到 12 MHz |
 | USB | CDC-ACM，VID `0x0483` / PID `0x5740`，产品串 "SX1302 USB Bridge" |
 | 时钟 | HSI48 + CRS，**不需要外部晶振**（板上 8 MHz 晶振空着） |
 | 复位 | 适配 EBYTE CoreCell 载板的**高有效** RESET（见下方坑 1） |
+| 状态灯 | 板载 PC13：快闪＝USB 未配置，一下＝射频静默，两下＝收到上行，三下＝发过下行 |
 
 ## 目录结构
 
@@ -53,6 +54,9 @@ sx1302-f072-usb-bridge/
 │   ├── STM32_USB_Device_Library/
 │   └── Project/Test.uvprojx
 ├── tools/               Windows 侧自测与烧写脚本
+│   ├── test_bridge.ps1 / probe*.ps1
+│   ├── flash_jlink.jlink / reset.jlink
+│   └── pi/              网关侧脚本（命名、看门狗、模式切换）
 └── docs/
     ├── wiring.md        接线表（含电源警告）
     └── protocol.md      USB 帧格式与命令速查
@@ -105,7 +109,7 @@ pnputil /restart-device "USB\VID_0483&PID_5740\<你的序列号>"
 
 ```bash
 uci set chirpstack-concentratord.@sx1302[0].usb='1'
-uci set chirpstack-concentratord.@sx1302[0].com_dev_path='/dev/ttyACM0'
+uci set chirpstack-concentratord.@sx1302[0].com_dev_path='/dev/ttySX1302'
 uci set chirpstack-concentratord.@sx1302[0].sx1302_reset_chip=''
 uci set chirpstack-concentratord.@sx1302[0].sx1302_reset_pin=''
 uci commit chirpstack-concentratord && /etc/init.d/chirpstack-concentratord restart
@@ -114,13 +118,65 @@ uci commit chirpstack-concentratord && /etc/init.d/chirpstack-concentratord rest
 成功日志：
 
 ```
-Setting board configuration, ..., com_type: Usb, com_path: /dev/ttyACM0
+Setting board configuration, ..., com_type: Usb, com_path: /dev/ttySX1302
 Gateway ID retrieved, gateway_id: "0016c0xxxxxxxxxx"
 Frame received, ..., freq: 470900000, dr: SF9
 ```
 
-> 设备名会随 USB 重枚举漂移（`ttyACM0` ↔ `ttyACM1`），建议按 VID/PID 做稳定软链，
-> 并在重枚举后重启 concentratord，否则它会握着失效句柄"假在线"。见下方坑 3。
+> **不要写 `/dev/ttyACM0`。** 设备名会随 USB 重枚举漂移（`ttyACM0` ↔ `ttyACM1`），
+> 而 concentratord 握着失效句柄时会"假在线"——进程活着、日志停住。
+> `tools/pi/` 里有一套按**序列号**固定命名的脚本，见下一节。
+
+## 网关侧（树莓派）脚本
+
+`tools/pi/` 是针对 **ChirpStack Gateway OS 4.12**（无 udev、无 mdev、无 `stty`）的配套脚本。
+它们解决两个问题：设备名漂移、以及"假在线"。
+
+| 文件 | 部署到 | 作用 |
+| --- | --- | --- |
+| `sx1302-bridge-lib.sh` | `/usr/bin/` | 公共函数：扫 sysfs 找桥、按序列号建软链 |
+| `sx1302-bridge` | `/etc/init.d/` | `START=98`，开机等最长 10 s 建软链，抢在 concentratord（99）之前 |
+| `sx1302-bridge-watchdog` | `/usr/bin/` | 每 3 s 巡检：掉线恢复、节点改名、**进程 fd 仍指向旧节点** |
+| `sx1302-bridge-watchdog.init` | `/etc/init.d/sx1302-bridge-watchdog` | procd 托管上面的循环 |
+| `sx1302-bridges.conf` | `/etc/` | 命名表：`<名字> <序列号>` |
+| `sx1302-mode.sh` | `/usr/bin/sx1302-mode` | USB / 40pin SPI 双向切换 + `status` 自检 |
+
+命名规则（v2，按序列号而不是"抓第一台"）：
+
+```
+# /etc/sx1302-bridges.conf
+main 0029004A5448510E20393831
+```
+
+| 条目 | 生成 |
+| --- | --- |
+| 每一条 | `/dev/ttySX1302-<名字>` |
+| 第一条 | 额外占用兼容别名 `/dev/ttySX1302` |
+
+序列号是芯片 UID（`/sys/class/tty/ttyACMx/device/../serial`），同一型号多块桥靠它区分；
+表里没登记的桥不会生成短名，只在日志里报 `发现未登记的桥 ... 序列号=xxxx`，
+抄进表里重启即可，不用改脚本。
+
+部署：
+
+```bash
+# 从 PC 推（Pi 上 dropbear 无 sftp-server、busybox 无 base64，只能走 stdin）
+scp tools/pi/sx1302-bridge-lib.sh root@<pi>:/usr/bin/
+# 或者手工 cat > 目标 后 chmod 755
+/etc/init.d/sx1302-bridge enable && /etc/init.d/sx1302-bridge start
+/etc/init.d/sx1302-bridge-watchdog enable && /etc/init.d/sx1302-bridge-watchdog start
+```
+
+自检：
+
+```bash
+sx1302-mode status     # 接入方式、UCI 三项、在线桥与序列号、映射表、当前软链
+logread | grep sx1302-bridge | tail
+```
+
+> 坑：命名表**最后一行必须带换行**，否则 `while read` 返回非零、整行被丢，
+> 症状是"文件存在、内容正确、就是不生效"。脚本已用
+> `while read ... || [ -n "$name" ]` 兜住，并对 CRLF 做了 `tr -d '\r'`。
 
 ## 接线
 

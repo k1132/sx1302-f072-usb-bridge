@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# 开机时把 F072 桥软链到 /dev/ttySX1302（在 concentratord START=99 之前跑）
+
+START=98
+STOP=10
+
+start() {
+	. /usr/bin/sx1302-bridge-lib.sh
+
+	# 等 USB 枚举，最多 10 秒（busybox 的 sleep 不支持小数）
+	i=0
+	while [ $i -lt 10 ]; do
+		if bridge_link_sync >/dev/null; then
+			return 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	logger -t sx1302-bridge "开机未发现桥设备，交给看门狗接管"
+	return 0
+}
+
+stop() {
+	rm -f /dev/ttySX1302
+}

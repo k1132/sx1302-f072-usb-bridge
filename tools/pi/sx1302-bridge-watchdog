@@ -1,0 +1,87 @@
+#!/bin/sh
+# F072 USB↔SPI 桥看门狗 v2
+#
+# 每 3 秒检查三件事，任一命中就重启 concentratord：
+#   1) 桥曾经掉线、现在回来了
+#   2) 软链指向的节点改名了（ACM0 <-> ACM1 摆动）
+#   3) concentratord 进程手里握的 /dev/ttyACMx 已经不是当前那个
+#      —— 这一条是关键：断开只隔几百毫秒时轮询抓不到 was_down，
+#         但进程的 fd 一定还指着旧节点，靠它兜底。
+
+. /usr/bin/sx1302-bridge-lib.sh
+
+SERVICE=/etc/init.d/chirpstack-concentratord
+COMM=chirpstack-conc
+was_down=0
+
+logger -t sx1302-bridge "看门狗启动 v2"
+
+# 进程名在 /proc/*/comm 里被截到 15 字符，用 comm 匹配最稳
+concentratord_pid() {
+	for p in /proc/[0-9]*; do
+		[ -r "$p/comm" ] || continue
+		if [ "$(cat $p/comm 2>/dev/null)" = "$COMM" ]; then
+			echo "${p##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+while true; do
+	before=$(readlink "$BRIDGE_LINK" 2>/dev/null)
+	need=0
+	reason=""
+
+	if dev=$(bridge_link_sync); then
+		if [ "$was_down" = "1" ]; then
+			need=1
+			reason="掉线后恢复 $dev"
+		fi
+
+		if [ -n "$before" ] && [ "$before" != "$dev" ]; then
+			need=1
+			reason="节点改名 $before -> $dev"
+		fi
+
+		pid=$(concentratord_pid)
+		if [ -n "$pid" ]; then
+			# busybox 的 readlink 一次只吃一个参数，必须逐个遍历
+			opened=""
+			for f in /proc/$pid/fd/*; do
+				t=$(readlink "$f" 2>/dev/null)
+				case "$t" in
+					/dev/ttyACM*) opened=$t; break ;;
+				esac
+			done
+			if [ -n "$opened" ]; then
+				case "$opened" in
+					*"(deleted)"*)
+						need=1
+						reason="进程句柄已失效：$opened"
+						;;
+					"$dev")
+						: ;;
+					*)
+						need=1
+						reason="进程握着 $opened，当前是 $dev"
+						;;
+				esac
+			fi
+		fi
+
+		if [ "$need" = "1" ]; then
+			logger -t sx1302-bridge "重启 concentratord：$reason"
+			$SERVICE restart
+			sleep 5
+		fi
+		was_down=0
+	else
+		if [ "$was_down" = "0" ]; then
+			logger -t sx1302-bridge "桥已掉线，等待重新枚举"
+		fi
+		was_down=1
+	fi
+
+	sleep 3
+done
