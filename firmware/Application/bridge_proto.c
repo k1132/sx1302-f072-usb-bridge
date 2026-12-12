@@ -303,4 +303,7 @@ void bridge_proto_poll( void )
     cmd_busy    = 1u;
     decode_frame( rx_cmd, rx_msg_id, rx_msg_buffer, rx_size );
     cmd_busy    = 0u;
+
+    /* One blink per executed command: a busy link looks almost solid. */
+    bridge_led_activity( );
 }

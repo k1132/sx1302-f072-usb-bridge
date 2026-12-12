@@ -2,6 +2,11 @@
 // 用法（在仓库根目录执行）：
 //   "C:\Program Files\SEGGER\JLink\JLink.exe" -CommanderScript tools\flash_jlink.jlink
 // 若从别处执行，把下面的路径改成你的实际产物位置。
+//
+// sleep 3000 的作用：烧完保持复位 3 秒再放行。这块 F072C8T6 核心板的 D+
+// 有外部上拉，MCU 复位期间主机看不到断开，USB 会进入半失效状态——小包能过、
+// 大块传输卡死（表现为 concentratord 停在 Starting the concentrator）。
+// 拉长复位时间只是缓解，最稳妥的做法仍是烧完把 USB 拔插一次。
 device STM32F072CB
 si SWD
 speed 4000
@@ -10,5 +15,6 @@ r
 h
 loadfile firmware\Project\Objects\Test.hex
 r
+sleep 3000
 g
 qc

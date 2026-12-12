@@ -19,4 +19,14 @@ void bridge_gpio_init( void );
  * returns false when the port/pin/state combination is invalid. */
 bool bridge_gpio_write( uint8_t port, uint8_t pin, uint8_t state );
 
+/* Status LED on PC13 (the board LED). */
+void bridge_led_init( void );
+
+/* Call from the main loop; drives the blink pattern. */
+void bridge_led_poll( void );
+
+/* Call once per executed command; extends the on-time so a busy link looks
+ * almost solid. */
+void bridge_led_activity( void );
+
 #endif /* BRIDGE_GPIO_H */

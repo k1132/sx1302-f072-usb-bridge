@@ -36,6 +36,7 @@ int main( void )
 
     /* Pins come up before USB so the radio is in a known state */
     bridge_gpio_init( );
+    bridge_led_init( );
     bridge_spi_init( );
     bridge_proto_init( );
 
@@ -44,5 +45,6 @@ int main( void )
     while( 1 )
     {
         bridge_proto_poll( );
+        bridge_led_poll( );
     }
 }

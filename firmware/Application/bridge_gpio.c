@@ -26,6 +26,7 @@
 
 #include "bridge_gpio.h"
 #include "bridge_config.h"
+#include "usb_device.h"
 
 static void out_init( GPIO_TypeDef *port, uint16_t pin, GPIO_PinState level )
 {
@@ -105,4 +106,127 @@ bool bridge_gpio_write( uint8_t port, uint8_t pin, uint8_t state )
 
     HAL_GPIO_WritePin( gpio_port, ( uint16_t )( 1u << pin ), gpio_state );
     return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Status LED on PC13                                                          */
+/*                                                                            */
+/* Diagnostics only: it answers two questions without a console or a scope -   */
+/* is the firmware running, and has the host configured the CDC interface.     */
+/*                                                                            */
+/*   USB not configured : 100 ms on / 100 ms off  -> obvious 5 Hz blink        */
+/*   USB configured, idle  : 60 ms on / 940 ms off -> one short tick per second */
+/*   USB configured, busy  : 60/140/60/740 ms     -> two ticks per second       */
+/*                                                                            */
+/* Traffic is shown as a DOUBLE tick, not as a held-on LED. libloragw over USB  */
+/* polls the MCU almost continuously, so holding the LED on for every command   */
+/* just leaves it permanently lit (measured: GPIOC ODR stuck at 0 for seconds). */
+/* -------------------------------------------------------------------------- */
+
+#define LED_Pin                   GPIO_PIN_13
+#define LED_Port                  GPIOC
+
+/* Most F072C8T6 boards wire the LED between 3V3 and PC13, so pulling the pin
+ * LOW lights it. Measured on this board: ODR bit13 = 0 while lit. */
+#define BRIDGE_LED_ACTIVE_LOW     1
+
+#if BRIDGE_LED_ACTIVE_LOW
+#define LED_ON                    GPIO_PIN_RESET
+#define LED_OFF                   GPIO_PIN_SET
+#else
+#define LED_ON                    GPIO_PIN_SET
+#define LED_OFF                   GPIO_PIN_RESET
+#endif
+
+/* A command within this window counts as traffic for the next cycle. */
+#define LED_TRAFFIC_WINDOW_MS     2000u
+
+static const uint16_t led_pat_uncfg[2] = { 100u, 100u };
+static const uint16_t led_pat_idle[2]  = { 60u, 940u };
+static const uint16_t led_pat_busy[4]  = { 60u, 140u, 60u, 740u };
+
+static uint8_t         led_step;
+static uint8_t         led_started;
+static uint32_t        led_next_tick;
+static uint32_t        led_last_cmd_tick;
+static const uint16_t *led_pat;
+static uint8_t         led_pat_len;
+
+static uint8_t led_usb_configured( void )
+{
+    return ( hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED ) ? 1u : 0u;
+}
+
+void bridge_led_init( void )
+{
+    out_init( LED_Port, LED_Pin, LED_OFF );
+
+    led_step          = 0u;
+    led_started       = 1u;
+    led_next_tick     = HAL_GetTick( );
+    led_last_cmd_tick = 0u;
+    led_pat           = led_pat_idle;
+    led_pat_len       = 2u;
+}
+
+void bridge_led_activity( void )
+{
+    /* Only records the timestamp; the pattern is refreshed at cycle start so a
+     * continuous command stream cannot pin the LED on. */
+    led_last_cmd_tick = HAL_GetTick( );
+}
+
+void bridge_led_poll( void )
+{
+    uint32_t now;
+
+    if( led_started == 0u )
+    {
+        return;
+    }
+
+    now = HAL_GetTick( );
+
+    /* New cycle: pick the pattern to play. */
+    if( led_step == 0u )
+    {
+        if( led_usb_configured( ) == 0u )
+        {
+            led_pat     = led_pat_uncfg;
+            led_pat_len = 2u;
+        }
+        else if( ( now - led_last_cmd_tick ) < LED_TRAFFIC_WINDOW_MS )
+        {
+            led_pat     = led_pat_busy;
+            led_pat_len = 4u;
+        }
+        else
+        {
+            led_pat     = led_pat_idle;
+            led_pat_len = 2u;
+        }
+    }
+
+    if( ( int32_t )( now - led_next_tick ) < 0 )
+    {
+        return;
+    }
+
+    /* Even steps are ON, odd steps are OFF. */
+    if( ( led_step & 1u ) == 0u )
+    {
+        HAL_GPIO_WritePin( LED_Port, LED_Pin, LED_ON );
+    }
+    else
+    {
+        HAL_GPIO_WritePin( LED_Port, LED_Pin, LED_OFF );
+    }
+
+    led_next_tick = now + led_pat[led_step];
+
+    led_step++;
+    if( led_step >= led_pat_len )
+    {
+        led_step = 0u;
+    }
 }
